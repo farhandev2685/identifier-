@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import FileUpload from './components/FileUpload';
 import ProductFeed from './components/ProductFeed';
 import ResultsTable from './components/ResultsTable';
+import FeedDebugger from './components/FeedDebugger';
 import './App.css';
 
 interface Product {
@@ -14,15 +15,18 @@ interface Product {
 
 function App() {
   const [uploadedProducts, setUploadedProducts] = useState<Product[]>([]);
+  const [originalCSVData, setOriginalCSVData] = useState<any[]>([]);
   const [productFeed, setProductFeed] = useState<any[]>([]);
   const [matchedResults, setMatchedResults] = useState<Product[]>([]);
   const [showResults, setShowResults] = useState(false);
   const [loading, setLoading] = useState<boolean>(false);
   const [loadingMessage, setLoadingMessage] = useState<string>('');
   const [filter, setFilter] = useState<'all' | 'matched' | 'unmatched'>('all');
+  const [showDebugger, setShowDebugger] = useState(false);
 
   const handleReset = () => {
     setUploadedProducts([]);
+    setOriginalCSVData([]);
     setProductFeed([]);
     setMatchedResults([]);
     setShowResults(false);
@@ -108,8 +112,11 @@ function App() {
     }
   };
 
-  const handleProductsUpload = (products: Product[]) => {
+  const handleProductsUpload = (products: Product[], originalData?: any[]) => {
     setUploadedProducts(products);
+    if (originalData) {
+      setOriginalCSVData(originalData);
+    }
   };
 
   const handleFeedUpload = (feed: any[]) => {
@@ -135,6 +142,18 @@ function App() {
       console.log('Total feed items loaded:', allFeeds.length);
       console.log('Sample feed item:', allFeeds[0]);
       console.log('Uploaded products:', uploadedProducts.map(p => ({ id: p.productId, locale: p.locale })));
+      
+      // Log all unique IDs from feeds for debugging
+      const allFeedIds = new Set<string>();
+      allFeeds.forEach(item => {
+        Object.values(item).forEach(v => {
+          if (v && typeof v === 'string' && v.match(/^\d+$/)) {
+            allFeedIds.add(v);
+          }
+        });
+      });
+      console.log('Total unique numeric IDs in feeds:', allFeedIds.size);
+      console.log('Sample feed IDs:', Array.from(allFeedIds).slice(0, 20));
       
       setLoadingMessage('Matching products...');
       
@@ -189,7 +208,14 @@ function App() {
           console.log('Product ID from file:', product.productId);
           console.log('Normalized:', normalizedProductId);
           console.log('Type:', typeof product.productId);
-          console.log('Sample feed items:', allFeeds.slice(0, 2));
+          console.log('Exists in feed IDs set?', allFeedIds.has(normalizedProductId));
+          console.log('Exists in feed IDs set (original)?', allFeedIds.has(String(product.productId)));
+          
+          // Try to find similar IDs in the feed
+          const similarIds = Array.from(allFeedIds).filter(id => 
+            id.includes(normalizedProductId) || normalizedProductId.includes(id)
+          );
+          console.log('Similar IDs in feed:', similarIds.slice(0, 5));
         }
         
         return {
@@ -208,12 +234,63 @@ function App() {
   };
 
   const handleExportCSV = () => {
-    const headers = ['Product ID', 'Product Name', 'Feed Data'];
+    if (originalCSVData.length === 0) {
+      // Fallback to simple export if no original data
+      const headers = ['Product ID', 'Product Name', 'Feed Data'];
+      const csvContent = [
+        headers.join(','),
+        ...matchedResults.map(row => {
+          const feedDataStr = row.feedData ? JSON.stringify(row.feedData).replace(/"/g, '""') : 'Not Found';
+          return `"${row.productId}","${row.productName || 'N/A'}","${feedDataStr}"`;
+        })
+      ].join('\n');
+
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const link = document.createElement('a');
+      const url = URL.createObjectURL(blob);
+      link.setAttribute('href', url);
+      link.setAttribute('download', 'product_feed_results.csv');
+      link.style.visibility = 'hidden';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      return;
+    }
+
+    // Create a map of product IDs to their matched data
+    const matchedMap = new Map<string, { name: string; id: string }>();
+    matchedResults.forEach(result => {
+      if (result.feedData) {
+        matchedMap.set(result.productId, {
+          name: result.feedData.title || result.feedData.product_name || 'N/A',
+          id: result.feedData.id || result.feedData.product_id || result.productId
+        });
+      }
+    });
+
+    // Get original CSV headers
+    const originalHeaders = Object.keys(originalCSVData[0]);
+    const newHeaders = [...originalHeaders, 'Matched Product Name', 'Matched Product ID'];
+
+    // Build CSV content with appended columns
     const csvContent = [
-      headers.join(','),
-      ...matchedResults.map(row => {
-        const feedDataStr = row.feedData ? JSON.stringify(row.feedData).replace(/"/g, '""') : 'Not Found';
-        return `"${row.productId}","${row.productName || 'N/A'}","${feedDataStr}"`;
+      newHeaders.join(','),
+      ...originalCSVData.map(row => {
+        // Extract product ID from the row (try multiple possible fields)
+        const rowProductId = row.productId || row.product_id || row.id || row['Product ID'] || row['Product Id'] || row['Product id'] || row['product id'];
+        
+        // Get matched data if available
+        const matched = matchedMap.get(String(rowProductId)) || matchedMap.get(String(rowProductId).trim());
+        const matchedName = matched ? matched.name : 'Not Found';
+        const matchedId = matched ? matched.id : 'Not Found';
+
+        // Build row with original values plus new columns
+        const originalValues = originalHeaders.map(header => {
+          const value = row[header] || '';
+          return `"${String(value).replace(/"/g, '""')}"`;
+        });
+
+        return [...originalValues, `"${matchedName}"`, `"${matchedId}"`].join(',');
       })
     ].join('\n');
 
@@ -221,7 +298,7 @@ function App() {
     const link = document.createElement('a');
     const url = URL.createObjectURL(blob);
     link.setAttribute('href', url);
-    link.setAttribute('download', 'product_feed_results.csv');
+    link.setAttribute('download', 'matched_products_with_details.csv');
     link.style.visibility = 'hidden';
     document.body.appendChild(link);
     link.click();
@@ -238,102 +315,114 @@ function App() {
           <span className="logo-icon">📦</span>
           <span className="logo-text">Product IDen</span>
         </div>
+        <button 
+          className="btn btn-outline debugger-toggle"
+          onClick={() => setShowDebugger(!showDebugger)}
+        >
+          {showDebugger ? 'Back to App' : 'Feed Debugger'}
+        </button>
       </header>
 
       <main className="app-main">
-        <div className="upload-section">
-          <div className="upload-card">
-            <div className="card-header">
-              <span className="step-badge">1</span>
-              <h2>Upload Product IDs</h2>
+        {showDebugger ? (
+          <FeedDebugger />
+        ) : (
+          <>
+            <div className="upload-section">
+              <div className="upload-card">
+                <div className="card-header">
+                  <span className="step-badge">1</span>
+                  <h2>Upload Product IDs</h2>
+                </div>
+                <FileUpload onFileUpload={handleProductsUpload} type="products" />
+                {uploadedProducts.length > 0 && (
+                  <p className="success-text">{uploadedProducts.length} products loaded</p>
+                )}
+              </div>
+
+              <div className="upload-card">
+                <div className="card-header">
+                  <span className="step-badge">2</span>
+                  <h2>Product Feed</h2>
+                </div>
+                <p className="upload-subtext">Feeds are automatically fetched based on locale from Referrer URL</p>
+                <ProductFeed onFeedUpload={handleFeedUpload} disabled={uploadedProducts.length > 0} />
+                {productFeed.length > 0 && (
+                  <p className="success-text">{productFeed.length} feed items loaded manually</p>
+                )}
+              </div>
             </div>
-            <FileUpload onFileUpload={handleProductsUpload} type="products" />
+
             {uploadedProducts.length > 0 && (
-              <p className="success-text">{uploadedProducts.length} products loaded</p>
+              <div className="action-section">
+                <button 
+                  className="btn btn-primary" 
+                  onClick={handleMatchProducts}
+                  disabled={loading}
+                >
+                  {loading ? loadingMessage : 'Match Products'}
+                </button>
+                <button 
+                  className="btn btn-outline" 
+                  onClick={handleReset}
+                  disabled={loading}
+                >
+                  Reset
+                </button>
+              </div>
             )}
-          </div>
 
-          <div className="upload-card">
-            <div className="card-header">
-              <span className="step-badge">2</span>
-              <h2>Product Feed</h2>
-            </div>
-            <p className="upload-subtext">Feeds are automatically fetched based on locale from Referrer URL</p>
-            <ProductFeed onFeedUpload={handleFeedUpload} disabled={uploadedProducts.length > 0} />
-            {productFeed.length > 0 && (
-              <p className="success-text">{productFeed.length} feed items loaded manually</p>
+            {showResults && (
+              <div className="results-section">
+                <div className="results-summary">
+                  <div className="summary-item total">
+                    <span className="summary-value">{matchedResults.length}</span>
+                    <span className="summary-label">Total</span>
+                  </div>
+                  <div className="summary-item matched">
+                    <span className="summary-value">{matchedCount}</span>
+                    <span className="summary-label">Matched</span>
+                  </div>
+                  <div className="summary-item unmatched">
+                    <span className="summary-value">{unmatchedCount}</span>
+                    <span className="summary-label">Not Found</span>
+                  </div>
+                </div>
+                
+                <div className="filter-tabs">
+                  <button 
+                    className={`filter-tab ${filter === 'all' ? 'active' : ''}`}
+                    onClick={() => setFilter('all')}
+                  >
+                    All ({matchedResults.length})
+                  </button>
+                  <button 
+                    className={`filter-tab ${filter === 'matched' ? 'active' : ''}`}
+                    onClick={() => setFilter('matched')}
+                  >
+                    Matched ({matchedCount})
+                  </button>
+                  <button 
+                    className={`filter-tab ${filter === 'unmatched' ? 'active' : ''}`}
+                    onClick={() => setFilter('unmatched')}
+                  >
+                    Not Found ({unmatchedCount})
+                  </button>
+                </div>
+
+                <div className="results-header">
+                  <h2>Results</h2>
+                  <button 
+                    className="btn btn-secondary" 
+                    onClick={handleExportCSV}
+                  >
+                    Export CSV
+                  </button>
+                </div>
+                <ResultsTable results={filteredResults} />
+              </div>
             )}
-          </div>
-        </div>
-
-        {uploadedProducts.length > 0 && (
-          <div className="action-section">
-            <button 
-              className="btn btn-primary" 
-              onClick={handleMatchProducts}
-              disabled={loading}
-            >
-              {loading ? loadingMessage : 'Match Products'}
-            </button>
-            <button 
-              className="btn btn-outline" 
-              onClick={handleReset}
-              disabled={loading}
-            >
-              Reset
-            </button>
-          </div>
-        )}
-
-        {showResults && (
-          <div className="results-section">
-            <div className="results-summary">
-              <div className="summary-item total">
-                <span className="summary-value">{matchedResults.length}</span>
-                <span className="summary-label">Total</span>
-              </div>
-              <div className="summary-item matched">
-                <span className="summary-value">{matchedCount}</span>
-                <span className="summary-label">Matched</span>
-              </div>
-              <div className="summary-item unmatched">
-                <span className="summary-value">{unmatchedCount}</span>
-                <span className="summary-label">Not Found</span>
-              </div>
-            </div>
-            
-            <div className="filter-tabs">
-              <button 
-                className={`filter-tab ${filter === 'all' ? 'active' : ''}`}
-                onClick={() => setFilter('all')}
-              >
-                All ({matchedResults.length})
-              </button>
-              <button 
-                className={`filter-tab ${filter === 'matched' ? 'active' : ''}`}
-                onClick={() => setFilter('matched')}
-              >
-                Matched ({matchedCount})
-              </button>
-              <button 
-                className={`filter-tab ${filter === 'unmatched' ? 'active' : ''}`}
-                onClick={() => setFilter('unmatched')}
-              >
-                Not Found ({unmatchedCount})
-              </button>
-            </div>
-
-            <div className="results-header">
-              <h2>Results</h2>
-              <button 
-                className="btn btn-secondary" 
-                onClick={handleExportCSV}
-              >
-                Export CSV
-              </button>
-            </div>
-            <ResultsTable results={filteredResults} />
-          </div>
+          </>
         )}
       </main>
 

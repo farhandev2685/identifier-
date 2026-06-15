@@ -3,7 +3,7 @@ import * as XLSX from 'xlsx';
 import Papa from 'papaparse';
 
 interface FileUploadProps {
-  onFileUpload: (data: any[]) => void;
+  onFileUpload: (data: any[], originalData?: any[]) => void;
   type: 'products' | 'feed';
 }
 
@@ -27,7 +27,7 @@ const FileUpload: React.FC<FileUploadProps> = ({ onFileUpload, type }) => {
         complete: (results) => {
           try {
             const data = results.data as any[];
-            const processedData = data.map(row => {
+            const processedData = data.flatMap(row => {
               if (type === 'products') {
                 const referrerUrl = row.referrerUrl || row.referrer_url || row['Referrer URL'] || row['Referrer Url'] || '';
                 let locale = '';
@@ -40,19 +40,52 @@ const FileUpload: React.FC<FileUploadProps> = ({ onFileUpload, type }) => {
                   }
                 }
                 
-                const productId = row.productId || row.product_id || row.id || row['Product ID'] || row['Product Id'] || row['Product id'] || row['product id'] || Object.values(row)[0];
+                // Collect all product IDs from all sources
+                const productIds: string[] = [];
+                
+                // Try to parse External Data field for product IDs (most reliable source)
+                const externalData = row['External Data'] || row.externalData || row.external_data;
+                if (externalData) {
+                  try {
+                    const decoded = decodeURIComponent(externalData);
+                    const parsed = JSON.parse(decoded);
+                    if (parsed.products && Array.isArray(parsed.products)) {
+                      for (const p of parsed.products) {
+                        if (p.product_id) {
+                          // product_id can also be comma-separated
+                          const ids = String(p.product_id).split(',').map((id: string) => id.trim()).filter((id: string) => id);
+                          productIds.push(...ids);
+                        }
+                      }
+                    }
+                  } catch (e) {
+                    // If parsing fails, fall back to other sources
+                  }
+                }
+                
+                // If no IDs from External Data, try the Product Id column
+                if (productIds.length === 0) {
+                  const rawId = row.productId || row.product_id || row.id || row['Product ID'] || row['Product Id'] || row['Product id'] || row['product id'] || Object.values(row)[0];
+                  if (rawId) {
+                    const ids = String(rawId).split(',').map(id => id.trim()).filter(id => id);
+                    productIds.push(...ids);
+                  }
+                }
+                
                 console.log('Raw row:', row);
-                console.log('Extracted productId:', productId);
-                return {
-                  productId: String(productId).trim(),
+                console.log('Extracted productIds:', productIds);
+                
+                // Expand: one entry per product ID
+                return productIds.map(pid => ({
+                  productId: pid,
                   productName: row.productName || row.product_name || row.name || row['Product Name'] || '',
                   referrerUrl,
                   locale
-                };
+                }));
               }
-              return row;
+              return [row];
             });
-            onFileUpload(processedData);
+            onFileUpload(processedData, data);
           } catch (err) {
             setError('Error parsing CSV file');
           }
@@ -71,7 +104,7 @@ const FileUpload: React.FC<FileUploadProps> = ({ onFileUpload, type }) => {
           const sheet = workbook.Sheets[sheetName];
           const jsonData = XLSX.utils.sheet_to_json(sheet);
           
-          const processedData = jsonData.map((row: any) => {
+          const processedData = jsonData.flatMap((row: any) => {
             if (type === 'products') {
               const referrerUrl = row.referrerUrl || row.referrer_url || row['Referrer URL'] || row['Referrer Url'] || '';
               let locale = '';
@@ -84,20 +117,52 @@ const FileUpload: React.FC<FileUploadProps> = ({ onFileUpload, type }) => {
                 }
               }
               
-              const productId = row.productId || row.product_id || row.id || row['Product ID'] || row['Product Id'] || row['Product id'] || row['product id'] || Object.values(row)[0];
+              // Collect all product IDs from all sources
+              const productIds: string[] = [];
+              
+              // Try to parse External Data field for product IDs (most reliable source)
+              const externalData = row['External Data'] || row.externalData || row.external_data;
+              if (externalData) {
+                try {
+                  const decoded = decodeURIComponent(externalData);
+                  const parsed = JSON.parse(decoded);
+                  if (parsed.products && Array.isArray(parsed.products)) {
+                    for (const p of parsed.products) {
+                      if (p.product_id) {
+                        const ids = String(p.product_id).split(',').map((id: string) => id.trim()).filter((id: string) => id);
+                        productIds.push(...ids);
+                      }
+                    }
+                  }
+                } catch (e) {
+                  // If parsing fails, fall back to other sources
+                }
+              }
+              
+              // If no IDs from External Data, try the Product Id column
+              if (productIds.length === 0) {
+                const rawId = row.productId || row.product_id || row.id || row['Product ID'] || row['Product Id'] || row['Product id'] || row['product id'] || Object.values(row)[0];
+                if (rawId) {
+                  const ids = String(rawId).split(',').map(id => id.trim()).filter(id => id);
+                  productIds.push(...ids);
+                }
+              }
+              
               console.log('Excel Raw row:', row);
-              console.log('Excel Extracted productId:', productId);
-              return {
-                productId: String(productId).trim(),
+              console.log('Excel Extracted productIds:', productIds);
+              
+              // Expand: one entry per product ID
+              return productIds.map(pid => ({
+                productId: pid,
                 productName: row.productName || row.product_name || row.name || row['Product Name'] || '',
                 referrerUrl,
                 locale
-              };
+              }));
             }
-            return row;
+            return [row];
           });
           
-          onFileUpload(processedData);
+          onFileUpload(processedData, jsonData);
         } catch (err) {
           setError('Error parsing Excel file');
         }
